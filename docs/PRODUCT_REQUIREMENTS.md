@@ -1,6 +1,6 @@
 # ETF Quant Research Lab — Product Requirements
 
-> Status: Draft for product review  
+> Status: Approved  
 > Version: 0.1  
 > Scope: Daily-bar quantitative research and historical backtesting for China-listed ETFs.  
 > Live trading is explicitly out of scope.
