@@ -22,7 +22,7 @@ The product is not intended to be a quote-watching application or a live-trading
 - Group eligible ETFs by tracking underlying/index.
 - Keep only the ETF with the largest latest fund scale in each group.
 - Exclude ETFs matching an explicit blacklist.
-- Apply the agreed minimum-scale and product-type eligibility filters.
+- Apply the current eligibility baseline: latest fund scale of at least CNY 300 million; exclude bond and short-term bond ETFs by product/name rules; retain explicitly configured special overseas-index exceptions where applicable.
 - Make the selection result inspectable: retained ETF, excluded ETF, tracking underlying, scale, and exclusion reason.
 - Treat this as a current-universe selection in V1. Historical constituent reconstruction is not required; survivorship/look-ahead bias must be disclosed in research and backtest results.
 
@@ -68,10 +68,10 @@ Backtest outputs should include equity curve, returns, drawdown, risk metrics, h
 - Source ETF metadata and latest fund scale.
 - Identify each ETF's tracking underlying consistently.
 - Select the largest eligible ETF per tracking underlying.
-- Apply blacklist and agreed eligibility rules.
+- Apply the explicit blacklist and eligibility baseline (latest scale >= CNY 300 million; exclude bond and short-term bond ETFs, with configured special overseas-index exceptions).
 - Record why each ETF is included or excluded.
 
-The exact blacklist representation and maintenance process will be specified in the implementation design. The selection policy must be deterministic for a given input snapshot.
+The blacklist representation and maintenance process will be specified in the implementation design. The selection policy must be deterministic for a given input snapshot. Apply exclusions before choosing the largest ETF within each tracking-underlying group; choose the largest among the remaining eligible candidates.
 
 ### 3.2 Market data
 
