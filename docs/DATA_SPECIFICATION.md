@@ -1,6 +1,6 @@
 # ETF Quant Research Lab — Data Specification
 
-> Status: Draft for review
+> Status: Approved for V1 implementation
 > Version: 0.2
 > Scope: ETF metadata, current-universe construction inputs, and complete available daily K-line synchronization/storage.
 > Related documents: `docs/PRODUCT_REQUIREMENTS.md`, `docs/SYSTEM_ARCHITECTURE.md`
@@ -25,7 +25,7 @@ Out of scope:
 - Live quotes or trading.
 - A permanent database or always-on data service.
 
-V1 provider: **Hongsehuojian (红色火箭, hongsehuojian.com)** for both ETF metadata and daily K-lines. Provider-specific acquisition must sit behind a replaceable adapter and must not leak provider response formats into downstream modules. The provider is selected for V1, but its endpoint behavior, historical coverage, adjustment semantics, units, completeness, and automated-access constraints remain subject to hands-on verification before production synchronization.
+V1 provider: **Hongsehuojian (红色火箭, hongsehuojian.com)** for both ETF metadata and daily K-lines. Provider-specific acquisition must sit behind a replaceable adapter and must not leak provider response formats into downstream modules. The provider is selected for V1. Endpoint behavior, historical coverage, adjustment semantics, units, completeness, and automated-access constraints will be verified during implementation and execution acceptance; this verification is not a prerequisite for approving this specification.
 
 ## 2. Confirmed product decisions
 
@@ -119,7 +119,7 @@ Provider evaluation should consider:
 - Ability to detect incomplete pagination or partial history.
 - Cost and dependence on credentials/cookies.
 
-Hongsehuojian is approved as the intended V1 provider. Provider suitability is still an implementation acceptance gate: the first hands-on evaluation must verify coverage, adjustment semantics, units, completeness, operational stability, and applicable usage terms before a full-universe sync is accepted.
+Hongsehuojian is the approved V1 provider. Its coverage, adjustment semantics, units, completeness, operational stability, and applicable usage terms are verified through real interface tests during implementation/acceptance. Do not block design approval on a separate provider-research phase.
 
 ### 4.5 V1 Hongsehuojian integration
 
@@ -127,7 +127,7 @@ Hongsehuojian is approved as the intended V1 provider. Provider suitability is s
 - Website: `https://www.hongsehuojian.com/`.
 - ETF metadata: use the site's ETF-list capability previously identified as `findListByEtf`; the exact request URL, parameters, pagination behavior, response fields, and scale units must be captured in a provider contract fixture during implementation.
 - Daily K-lines: use Hongsehuojian's ETF historical daily K-line capability. The exact endpoint and its supported adjustment modes, date-range behavior, pagination/record limits, volume unit, and amount unit are not yet verified by the public page inspection. Do not guess an endpoint or assume forward-adjusted output. The probe must establish whether the provider's forward-adjusted series is stable and usable for approximate return reproduction; exact price equality with another vendor is not required.
-- Before implementing full-universe sync, run a provider probe against a small representative ETF sample. Capture sanitized request/response fixtures and verify: metadata completeness; scale and tracking-index fields; earliest/latest K-line dates; total history; forward-adjustment semantics; volume/amount units; and behavior for empty, invalid, and throttled requests.
+- During implementation and execution acceptance, test the real interfaces with a small representative ETF sample. Capture sanitized request/response fixtures and verify metadata completeness; scale and tracking-index fields; earliest/latest K-line dates; total history; forward-adjustment semantics; volume/amount units; and behavior for empty, invalid, and throttled requests. This is an implementation/acceptance test, not a separate prerequisite research phase.
 - V1 requires forward-adjusted OHLC. If Hongsehuojian cannot provide it directly, use provider-documented adjustment factors only if their semantics and transformation can be tested. Do not silently substitute raw or backward-adjusted prices.
 - Acceptance compares representative-period returns against a trusted reference within a reasonable tolerance to be calibrated during the provider probe; it does not require every adjusted OHLC value to match another platform exactly.
 - Record endpoint identifiers and provider contract/fixture version in every data-sync manifest. Keep all endpoint-specific logic inside the Hongsehuojian adapter.
@@ -472,17 +472,15 @@ The data layer is acceptable when:
 
 ## 13. Review questions and proposed defaults
 
-The following are the decisions that materially affect data correctness or implementation. Proposed defaults are recommendations, not silently approved requirements.
+The following items record implementation defaults and details to validate. The V1 design direction is approved; these details may be calibrated during implementation when real provider behavior is observed.
 
 ### Q1. Can Hongsehuojian satisfy the V1 data contract?
 
 **Decision:** The V1 supplier is selected: Hongsehuojian provides both ETF metadata and daily K-lines.
 
-**Why it still needs verification:** The public homepage confirms the service is an ETF/index market-information site, but does not by itself establish the exact API contract, full historical coverage, forward-adjustment semantics, pagination completeness, units, or automated-access terms.
+**Decision:** Hongsehuojian is confirmed as the V1 source for ETF metadata and forward-adjusted daily K-lines. No separate provider-selection or pre-development research phase is required.
 
-**Proposed next step:** Implement a small provider-probe/evaluation first, using representative ETFs. Capture sanitized fixtures and verify the contract listed in Section 4.5 before running the full-universe sync.
-
-**Decision needed:** Confirm that Hongsehuojian is the intended V1 source (recorded as selected); no alternative provider selection is required unless the probe exposes a blocking limitation.
+**Implementation/acceptance:** Verify the actual endpoint contract, historical coverage, adjustment semantics, pagination completeness, units, and automated-access behavior by running real interface tests with a small representative ETF sample. If a blocking limitation is discovered, adjust the adapter or document the limitation based on test evidence.
 
 ### Q2. Should raw provider responses be stored in the repository?
 
@@ -550,13 +548,14 @@ The following are the decisions that materially affect data correctness or imple
 
 ## 14. Recommended review outcome
 
-To approve this specification, the reviewer should:
+Approval outcome:
 
-- Confirm the established requirements in Section 2.
-- Decide or accept the proposed defaults in Q2–Q9.
-- Confirm Hongsehuojian as the V1 provider and accept a small hands-on provider probe as the gate before full synchronization.
-- Confirm separate ETF metadata and K-line workflows, with K-line retry-failed, selected-ETF, and full-refresh modes.
-- Confirm approximate return reproduction as the adjustment-data acceptance standard; exact price-by-price equality is not required.
-- Leave exact validation thresholds, retry counts, and provider endpoint details for implementation after the provider is selected.
+- The V1 data-layer direction and the confirmed requirements in Section 2 are approved.
+- ETF metadata and K-line synchronization are separate workflows.
+- K-line supports retry-failed, selected-ETF, and full-refresh modes, with per-ETF validation/publication.
+- Hongsehuojian is the default V1 provider for ETF metadata and forward-adjusted daily K-lines.
+- Approximate return reproduction is the acceptance standard; exact adjusted-price equality is not required.
+- Real interface behavior, exact endpoints, units, pagination, and validation thresholds are verified/calibrated during implementation and execution acceptance, not through a separate pre-development research phase.
+- The remaining proposed defaults are the implementation baseline; evidence from execution may justify a documented adjustment.
 
-Once approved, the next design document should be the **Feature Engineering Specification**, using the normalized data contracts and immutable accepted-data commit defined here.
+The next design document should be the **Feature Engineering Specification**, using the normalized data contracts and immutable accepted-data commit defined here.
