@@ -4,7 +4,7 @@
 > Version: 0.2
 > Scope: ETF metadata, current-universe construction inputs, and complete available daily K-line synchronization/storage.
 > Related documents: `docs/PRODUCT_REQUIREMENTS.md`, `docs/SYSTEM_ARCHITECTURE.md`
-> This document defines data contracts and operational guarantees. It does not select a final provider or define implementation tasks.
+> This document defines data contracts and operational guarantees for two independent synchronization tasks: ETF metadata and daily K-lines.
 
 ## 1. Purpose and boundaries
 
@@ -16,6 +16,7 @@ In scope:
 - Blacklist/eligibility inputs and the resulting current-universe snapshot.
 - Complete available historical daily K-lines for every ETF selected into that universe.
 - Full-refresh execution, validation, failure recovery, provenance, and reproducibility.
+- Independent ETF metadata and K-line workflows, with K-line retries and targeted recovery.
 
 Out of scope:
 
@@ -47,40 +48,26 @@ The following are treated as established requirements, not open questions:
 ## 3. Data flow
 
 ```text
-Manual Action dispatch
-        |
-        v
-Fetch complete ETF metadata snapshot
-        |
-        v
-Normalize + validate metadata
-        |
-        v
-Apply blacklist and eligibility rules
-        |
-        v
-Build candidate current ETF universe
-        |
-        v
-Fetch complete available daily K-lines for every selected ETF
-        |
-        v
-Normalize + validate all K-line series
-        |
-        v
-Cross-dataset completeness and consistency checks
-        |
-        v
-Write sync manifest + staged dataset
-        |
-        v
-Publish accepted dataset in one Git commit
-        |
-        v
-Trigger full feature regeneration
-        |
-        v
-Publish data status to Pages
+ETF metadata workflow                         K-line workflow
+----------------------                         --------------
+Manual dispatch                               Manual dispatch
+      |                                             |
+Fetch complete metadata snapshot               Read accepted ETF universe
+      |                                             |
+Normalize + validate metadata                  Select ETFs by run mode
+      |                                             |
+Apply blacklist + eligibility                  Fetch complete available history
+      |                                             |
+Build current ETF universe                     Normalize + validate per ETF
+      |                                             |
+Publish metadata + universe                    Publish successful ETF files
+      |                                             |
+Publish status to Pages                        Record per-ETF outcomes
+                                                    |
+                                              Trigger feature rebuild when
+                                              accepted K-line data changes
+                                                    |
+                                              Publish status to Pages
 ```
 
 No downstream feature, research, or backtest job may read a staging directory. Consumers use only the latest accepted dataset or an explicitly pinned accepted commit.
@@ -111,6 +98,7 @@ The exact language-level interface is an implementation detail, but the adapter 
 
 - Fetch a complete ETF metadata snapshot.
 - Fetch the complete available daily K-line history for a specified ETF and adjustment mode.
+- Support independent ETF-level K-line fetch outcomes so one ETF failure does not invalidate successful ETF results.
 - Return source metadata and explicit errors.
 - Distinguish a confirmed empty/no-history response from timeout, rate limit, access denial, malformed response, and unknown failure.
 - Report whether pagination or other provider limits were fully exhausted.
@@ -137,9 +125,10 @@ Hongsehuojian is approved as the intended V1 provider. Provider suitability is s
 - Provider identifier: `hongsehuojian`.
 - Website: `https://www.hongsehuojian.com/`.
 - ETF metadata: use the site's ETF-list capability previously identified as `findListByEtf`; the exact request URL, parameters, pagination behavior, response fields, and scale units must be captured in a provider contract fixture during implementation.
-- Daily K-lines: use Hongsehuojian's ETF historical daily K-line capability. The exact endpoint and its supported adjustment modes, date-range behavior, pagination/record limits, volume unit, and amount unit are not yet verified by the public page inspection. Do not guess an endpoint or assume forward-adjusted output.
+- Daily K-lines: use Hongsehuojian's ETF historical daily K-line capability. The exact endpoint and its supported adjustment modes, date-range behavior, pagination/record limits, volume unit, and amount unit are not yet verified by the public page inspection. Do not guess an endpoint or assume forward-adjusted output. The probe must establish whether the provider's forward-adjusted series is stable and usable for approximate return reproduction; exact price equality with another vendor is not required.
 - Before implementing full-universe sync, run a provider probe against a small representative ETF sample. Capture sanitized request/response fixtures and verify: metadata completeness; scale and tracking-index fields; earliest/latest K-line dates; total history; forward-adjustment semantics; volume/amount units; and behavior for empty, invalid, and throttled requests.
-- If Hongsehuojian cannot provide forward-adjusted OHLC directly, determine whether its documented raw-price/adjustment-factor data can be transformed reliably. Do not silently substitute raw or backward-adjusted prices.
+- V1 requires forward-adjusted OHLC. If Hongsehuojian cannot provide it directly, use provider-documented adjustment factors only if their semantics and transformation can be tested. Do not silently substitute raw or backward-adjusted prices.
+- Acceptance compares representative-period returns against a trusted reference within a reasonable tolerance to be calibrated during the provider probe; it does not require every adjusted OHLC value to match another platform exactly.
 - Record endpoint identifiers and provider contract/fixture version in every data-sync manifest. Keep all endpoint-specific logic inside the Hongsehuojian adapter.
 
 ## 5. Normalized data contracts
@@ -251,34 +240,34 @@ The universe manifest must record the metadata snapshot ID, blacklist/configurat
 
 ## 7. Full-refresh synchronization contract
 
-### 7.1 Run stages
+### 7.1 Independent workflows and run modes
 
-A data-sync run has explicit states:
+ETF metadata synchronization and K-line synchronization are separate GitHub Actions workflows.
 
-1. `started`
-2. `metadata_fetched`
-3. `metadata_validated`
-4. `universe_built`
-5. `klines_fetched`
-6. `klines_validated`
-7. `dataset_validated`
-8. `published`
-9. `feature_rebuild_requested` (or a recorded downstream failure)
+**ETF metadata workflow** performs a complete metadata snapshot refresh, normalization, validation, eligibility filtering, and current-universe construction. It publishes the metadata snapshot and universe together only when that workflow's validation succeeds.
 
-A run may instead terminate as `failed` at any stage. Failure details must identify the stage, ETF/provider where applicable, and error category.
+**K-line workflow** reads the latest accepted universe and supports three run modes:
+
+- `retry_failed` (default): retry ETFs recorded as failed or incomplete by a prior K-line run. If no retryable failures are recorded, report that there is nothing to retry.
+- `selected`: fetch the complete available history for one or more explicitly supplied ETF codes, even if they previously succeeded.
+- `full_refresh`: fetch the complete available history for every ETF in the current accepted universe.
+
+The workflow must validate and publish each ETF independently. A successful ETF file may be updated even when another ETF fails. A failed or invalid response must leave that ETF's previous accepted file untouched. The run itself is `partial` when some ETFs succeed and others fail, `success` when all requested ETFs succeed, and `failed` when no requested ETF can be accepted or the workflow cannot safely start.
+
+Every run records its mode, requested ETF set, per-ETF terminal outcome, and accepted dataset references. Failure details identify the ETF, stage, provider, and error category.
 
 ### 7.2 Staging and publication
 
-- Download and normalize into a run-specific temporary staging directory.
-- Do not modify accepted data paths during acquisition or validation.
-- Validate every required ETF before publication.
-- Publish the accepted metadata, universe, K-lines, and sync manifest together in one Git commit.
-- The accepted dataset is identified by the publication commit SHA plus a unique `sync_id`.
-- The commit is the immutable input reference for downstream runs. The current accepted dataset is the latest successful publication on the default branch.
+- Download and normalize each ETF into a run-specific temporary staging location.
+- Never write an ETF's accepted file until that ETF's response has passed validation.
+- Publish each successful ETF file atomically at the repository-commit level; failed ETF files remain unchanged.
+- Keep the ETF metadata snapshot and current universe publication atomic within the metadata workflow.
+- Write a run manifest containing all per-ETF outcomes, including failures, even when the run is partial.
+- The accepted data reference is the Git commit SHA plus a unique `sync_id` (and, for K-lines, the per-ETF source/run record).
 - Staging files are not committed.
-- If any required fetch or validation fails, do not publish any part of the candidate dataset; preserve the previous accepted commit/data.
+- Serialize publication to prevent concurrent workflows from overwriting one another. Use a final rebase/retry or concurrency guard where appropriate.
 
-This is an all-or-nothing repository publication contract. Git commit publication, rather than a sequence of per-file updates, is the boundary that makes a dataset accepted.
+The K-line workflow is intentionally not all-or-nothing across the entire ETF universe. Its atomicity boundary is one ETF file, while the run manifest records the aggregate outcome. This allows recovery without discarding successful work.
 
 ### 7.3 Completeness requirements
 
@@ -289,7 +278,7 @@ The pipeline must establish that each response is complete using provider-specif
 - Returned date range and record count are recorded.
 - No duplicate dates exist.
 - The latest returned date is plausible relative to the provider's latest available trading date.
-- All ETFs in the candidate universe have a terminal fetch outcome.
+- All ETFs requested by the current K-line run have a terminal fetch outcome.
 
 Do not assume that every calendar weekday must have a bar. Market holidays, suspensions, newly listed ETFs, and provider coverage differences can produce legitimate gaps. The validator should flag suspicious gaps for review, using provider trading-date evidence where available, rather than inventing a trading calendar.
 
@@ -344,7 +333,7 @@ Hard errors:
 - Invalid OHLC relationship: `high < max(open, close, low)` or `low > min(open, close, high)`.
 - Unsorted dates after normalization.
 - Mixed adjustment modes or unknown price basis.
-- Missing required selected ETF series, unless an explicit approved exception applies.
+- Missing or invalid K-line series for an ETF requested by the current run; this prevents publication of that ETF only, not other valid ETF files.
 
 Warnings requiring review:
 
@@ -359,7 +348,7 @@ Validation must not reject legitimate market events solely because they are unus
 
 ### 8.3 Cross-dataset validation
 
-- Every universe-selected ETF has exactly one corresponding K-line file.
+- Every universe-selected ETF must have a corresponding K-line file before it is considered ready for downstream research/backtesting. A partial K-line run may leave the accepted dataset in a not-ready state for newly added or still-missing ETFs; existing valid files remain usable only for explicitly compatible universe snapshots.
 - No unselected ETF is accidentally included in the accepted current K-line set, unless explicitly retained as a documented support dataset.
 - K-line file code matches the ETF code in its path and metadata.
 - All series use the declared adjustment mode and units.
@@ -450,8 +439,10 @@ Failure manifests/log summaries should be retained as workflow artifacts even wh
 
 ## 11. Operational and non-functional requirements
 
-- Full sync is safe to rerun.
-- At most one data-sync publication may run at a time.
+- Both workflows are safe to rerun.
+- At most one metadata publication and one K-line publication may modify accepted data at a time; K-line publication must serialize per repository to prevent lost updates.
+- K-line retry mode is idempotent and retries only failed/incomplete ETFs from the recorded prior run.
+- Selected and full-refresh modes can refresh previously successful ETFs, which is necessary because forward-adjusted historical bars may be revised after corporate actions.
 - A feature job cannot consume a candidate/staging dataset.
 - Provider retries are bounded and limited to transient failures; validation failures are not retried as network errors.
 - Secrets, cookies, and API keys must be stored in GitHub Actions secrets/variables, never committed to the repository or written into manifests/logs.
@@ -467,14 +458,16 @@ The data layer is acceptable when:
 1. A manually dispatched GitHub Action fetches a complete ETF metadata snapshot.
 2. Metadata is normalized and validated into the project-owned schema.
 3. The current ETF universe is generated deterministically with inclusion/exclusion reasons.
-4. Every selected ETF receives a complete available daily K-line history using the declared forward-adjusted price basis.
-5. Volume and amount units are explicit and normalized.
-6. Duplicate dates, malformed bars, missing selected series, and incomplete provider pagination prevent publication.
-7. All candidate files are staged and validated before one accepted-data Git commit is created.
-8. A failed run leaves the previous accepted dataset unchanged and exposes a useful failure summary.
-9. A successful run records a manifest and triggers full feature regeneration.
+4. The K-line workflow can retry failed ETFs, synchronize selected ETFs, and force-refresh the full universe.
+5. Every accepted ETF K-line file contains complete available history using the declared forward-adjusted price basis.
+6. Volume and amount units are explicit and normalized.
+7. Duplicate dates, malformed bars, and incomplete provider pagination prevent publication of the affected ETF file.
+8. A failed ETF leaves its previous accepted file unchanged; successful ETF files can still be published.
+9. Every run records per-ETF outcomes and a useful failure summary.
+10. Accepted K-line changes trigger feature regeneration; partial failures are clearly surfaced and must not be hidden.
 10. Feature, research, and backtest jobs can pin and report the accepted data commit used.
 11. Provider-specific details are isolated behind replaceable adapters.
+12. Representative-period returns are approximately reproducible against a reference series; exact adjusted-price equality is not an acceptance requirement.
 
 ## 13. Review questions and proposed defaults
 
@@ -510,9 +503,9 @@ The following are the decisions that materially affect data correctness or imple
 
 **Why it matters:** Corporate actions may revise historical adjusted prices, changing previously calculated features and backtests.
 
-**Proposed default:** Each full sync replaces the current accepted normalized dataset only after complete validation. Git preserves the prior accepted commit. Every research/backtest pins the exact data commit and records its adjustment basis.
+**Proposed default:** A full-refresh or selected-ETF run replaces only the successfully validated ETF files; Git preserves prior commits. Retry mode targets failed ETFs only. Every research/backtest pins the exact data commit and records its adjustment basis.
 
-**Decision needed:** Accept this snapshot model. No attempt will be made to freeze adjustment factors permanently across future syncs.
+**Decision needed:** Accept ETF-level publication and recovery. No attempt will be made to freeze adjustment factors permanently across future syncs.
 
 ### Q5. What should happen when a selected ETF has no K-line history or the provider cannot retrieve it?
 
@@ -561,6 +554,8 @@ To approve this specification, the reviewer should:
 - Confirm the established requirements in Section 2.
 - Decide or accept the proposed defaults in Q2–Q9.
 - Confirm Hongsehuojian as the V1 provider and accept a small hands-on provider probe as the gate before full synchronization.
+- Confirm separate ETF metadata and K-line workflows, with K-line retry-failed, selected-ETF, and full-refresh modes.
+- Confirm approximate return reproduction as the adjustment-data acceptance standard; exact price-by-price equality is not required.
 - Leave exact validation thresholds, retry counts, and provider endpoint details for implementation after the provider is selected.
 
 Once approved, the next design document should be the **Feature Engineering Specification**, using the normalized data contracts and immutable accepted-data commit defined here.
